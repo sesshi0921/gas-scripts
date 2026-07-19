@@ -26,6 +26,42 @@ function githubApiFetch_(path, options) {
   return res;
 }
 
+/**
+ * Downloads an Actions artifact without forwarding the GitHub bearer token to
+ * the signed object-storage URL returned by GitHub's 302 response.
+ */
+function downloadGitHubArtifactZip_(path) {
+  const secrets = getGitHubSecrets_();
+  const redirectRes = UrlFetchApp.fetch('https://api.github.com' + path, {
+    method: 'get',
+    muteHttpExceptions: true,
+    followRedirects: false,
+    headers: {
+      Authorization: 'Bearer ' + secrets.pat,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'gas-auto-reply-actions-runner'
+    }
+  });
+  const redirectStatus = redirectRes.getResponseCode();
+  const headers = redirectRes.getAllHeaders();
+  const location = headers.Location || headers.location;
+  if (redirectStatus < 300 || redirectStatus >= 400 || !location) {
+    throw new Error('GitHub artifact download redirect error ' + redirectStatus + ' for ' + path + ': ' + redirectRes.getContentText());
+  }
+
+  const zipRes = UrlFetchApp.fetch(String(location), {
+    method: 'get',
+    muteHttpExceptions: true,
+    followRedirects: true
+  });
+  const zipStatus = zipRes.getResponseCode();
+  if (zipStatus < 200 || zipStatus >= 300) {
+    throw new Error('GitHub artifact storage download error ' + zipStatus + ': ' + zipRes.getContentText());
+  }
+  return zipRes;
+}
+
 function dispatchGitHubAction_(requestId, scriptConfig, gmailInfo) {
   const secrets = getGitHubSecrets_();
   const payload = {
@@ -76,7 +112,7 @@ function fetchGitHubActionResult_(requestId) {
     };
   }
 
-  const zipRes = githubApiFetch_(repoPath + '/actions/artifacts/' + artifact.id + '/zip');
+  const zipRes = downloadGitHubArtifactZip_(repoPath + '/actions/artifacts/' + artifact.id + '/zip');
   const files = Utilities.unzip(zipRes.getBlob().setName('artifact.zip'));
   const resultFile = files.find((blob) => blob.getName() === 'result.json');
   if (!resultFile) {
