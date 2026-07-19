@@ -52,10 +52,20 @@ function runUpstreamMonitorLocked_() {
             draft_id: '',
             error: '',
             created_at: createdAt,
-            updated_at: createdAt
+            updated_at: createdAt,
+            input_adapter: '',
+            input_file_name: '',
+            temporary_file_id: '',
+            output_file_name: ''
           });
           seenMessageIds.add(String(gmailInfo.messageId));
-          dispatchGitHubAction_(requestId, config, gmailInfo);
+          const preparedInput = prepareActionInput_(config, gmailInfo, requestId);
+          updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, rowNumber, Object.assign(
+            {},
+            preparedInput.statePatch,
+            { updated_at: nowIso_() }
+          ));
+          dispatchGitHubAction_(requestId, config, gmailInfo, preparedInput.payload);
           updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, rowNumber, {
             workflow_status: 'running',
             next_poll_at: nextPollAt,
@@ -64,11 +74,14 @@ function runUpstreamMonitorLocked_() {
           });
         } catch (err) {
           if (rowNumber) {
+            const failedRow = readActionRows_().find(function(row) { return row._rowNumber === rowNumber; });
+            if (failedRow) deleteTemporaryDriveFile_(failedRow.temporary_file_id);
             updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, rowNumber, {
               workflow_status: 'dispatch_failed',
               result_status: 'error',
               next_poll_at: '',
               error: String(err && err.stack ? err.stack : err),
+              temporary_file_id: '',
               updated_at: nowIso_()
             });
           } else {
@@ -109,7 +122,14 @@ function findMatchingMessages_(config, fromExclusive, toInclusive, seenMessageId
         threadId: thread.getId(),
         from: message.getFrom(),
         subject: message.getSubject(),
-        receivedAt: messageDate.toISOString()
+        receivedAt: messageDate.toISOString(),
+        attachments: message.getAttachments({ includeInlineImages: false, includeAttachments: true }).map(function(blob) {
+          return {
+            name: blob.getName(),
+            contentType: blob.getContentType(),
+            blob: blob
+          };
+        })
       });
     });
   });
@@ -148,11 +168,13 @@ function runDownstreamProcessorLocked_() {
 
     try {
       if (isPollingTimedOut_(row, now)) {
+        deleteTemporaryDriveFile_(row.temporary_file_id);
         updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, row._rowNumber, {
           workflow_status: 'timeout',
           result_status: 'error',
           next_poll_at: '',
           error: 'GitHub Actions result artifact was not found within ' + GAS_AUTO_REPLY.POLL_TIMEOUT_MINUTES + ' minutes.',
+          temporary_file_id: '',
           updated_at: nowIso_()
         });
         return;
@@ -180,14 +202,17 @@ function runDownstreamProcessorLocked_() {
       };
 
       if (!fetched.result) {
+        deleteTemporaryDriveFile_(row.temporary_file_id);
         basePatch.workflow_status = fetched.error && fetched.error.indexOf('expired') >= 0 ? 'expired' : 'error';
         basePatch.result_status = 'error';
         basePatch.next_poll_at = '';
+        basePatch.temporary_file_id = '';
         updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, row._rowNumber, basePatch);
         return;
       }
 
       if (!fetched.result.ok) {
+        deleteTemporaryDriveFile_(row.temporary_file_id);
         appendNotification_(
           row.request_id,
           'Actions実行結果がエラーでした。返信は作成していません: ' + row.subject,
@@ -197,6 +222,7 @@ function runDownstreamProcessorLocked_() {
           workflow_status: 'error',
           result_status: 'error',
           next_poll_at: '',
+          temporary_file_id: '',
           updated_at: nowIso_()
         }));
         return;
@@ -207,12 +233,15 @@ function runDownstreamProcessorLocked_() {
       if (!scriptConfig) throw new Error('Script config not found: ' + row.script_key);
 
       const replyBody = buildReplyBody_(scriptConfig, row, fetched.result);
+      const replyAttachments = buildReplyAttachments_(row, scriptConfig, fetched.result);
+      deleteTemporaryDriveFile_(row.temporary_file_id);
       updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, row._rowNumber, Object.assign(basePatch, {
         workflow_status: 'delivering',
         next_poll_at: '',
+        temporary_file_id: '',
         updated_at: nowIso_()
       }));
-      const delivery = deliverReply_(row, scriptConfig, replyBody);
+      const delivery = deliverReply_(row, scriptConfig, replyBody, replyAttachments);
       updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, row._rowNumber, Object.assign(basePatch, {
         workflow_status: delivery.status,
         sent_at: delivery.sentAt || '',
@@ -221,32 +250,35 @@ function runDownstreamProcessorLocked_() {
         updated_at: nowIso_()
       }));
     } catch (err) {
+      deleteTemporaryDriveFile_(row.temporary_file_id);
       updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, row._rowNumber, {
         workflow_status: 'error',
         result_status: 'error',
         error: String(err && err.stack ? err.stack : err),
         next_poll_at: '',
+        temporary_file_id: '',
         updated_at: nowIso_()
       });
     }
   });
 }
 
-function deliverReply_(actionRow, scriptConfig, body) {
+function deliverReply_(actionRow, scriptConfig, body, attachments) {
   const message = GmailApp.getMessageById(actionRow.message_id);
   const subject = buildReplySubject_(scriptConfig, actionRow);
   const to = extractEmailAddress_(actionRow.from);
+  const options = attachments && attachments.length ? { attachments: attachments } : {};
 
   if (truthy_(scriptConfig.auto_send)) {
     if (subject) {
-      GmailApp.sendEmail(to, subject, body);
+      GmailApp.sendEmail(to, subject, body, options);
     } else {
-      message.reply(body);
+      message.reply(body, options);
     }
     return { status: 'sent', sentAt: nowIso_(), draftId: '' };
   }
 
-  const draft = subject ? GmailApp.createDraft(to, subject, body) : message.createDraftReply(body);
+  const draft = subject ? GmailApp.createDraft(to, subject, body, options) : message.createDraftReply(body, options);
   const draftId = draft && draft.getId ? draft.getId() : '';
   appendNotification_(
     actionRow.request_id,

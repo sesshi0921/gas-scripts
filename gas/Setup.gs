@@ -20,7 +20,10 @@ function seedExampleScriptConfigs() {
       enabled: 'TRUE',
       upstream_delay_minutes: 5,
       downstream_delay_minutes: 3,
-      last_checked_iso: ''
+      last_checked_iso: '',
+      input_adapter: '',
+      input_extensions: '',
+      output_adapter: ''
     },
     {
       script_key: 'tongue_twister_example',
@@ -34,7 +37,27 @@ function seedExampleScriptConfigs() {
       enabled: 'TRUE',
       upstream_delay_minutes: 5,
       downstream_delay_minutes: 3,
-      last_checked_iso: ''
+      last_checked_iso: '',
+      input_adapter: '',
+      input_extensions: '',
+      output_adapter: ''
+    },
+    {
+      script_key: 'concatinate_excel_A_B',
+      domain: 'example.com',
+      inbound_subject_template: '[test] concatenate excel',
+      inbound_template: '',
+      outbound_subject_template: 'Excel加工結果',
+      outbound_template: 'A列とB列を連結し、C列へ設定しました。\n\n{{result_text}}\n\nrequest_id: {{request_id}}\nActions: {{run_url}}',
+      script_name: 'concatinate_excel_A_B',
+      auto_send: 'FALSE',
+      enabled: 'TRUE',
+      upstream_delay_minutes: 5,
+      downstream_delay_minutes: 3,
+      last_checked_iso: '',
+      input_adapter: 'excel_ab_rows_v1',
+      input_extensions: '.xlsx',
+      output_adapter: 'excel_c_column_v1'
     }
   ];
 

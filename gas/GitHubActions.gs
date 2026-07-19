@@ -62,7 +62,7 @@ function downloadGitHubArtifactZip_(path) {
   return zipRes;
 }
 
-function dispatchGitHubAction_(requestId, scriptConfig, gmailInfo) {
+function dispatchGitHubAction_(requestId, scriptConfig, gmailInfo, actionInput) {
   const secrets = getGitHubSecrets_();
   const payload = {
     event_type: GAS_AUTO_REPLY.DISPATCH_EVENT_TYPE,
@@ -75,9 +75,18 @@ function dispatchGitHubAction_(requestId, scriptConfig, gmailInfo) {
       from: gmailInfo.from,
       subject: gmailInfo.subject,
       received_at: gmailInfo.receivedAt,
+      input: actionInput || {},
       dispatched_at: nowIso_()
     }
   };
+
+  const payloadBytes = Utilities.newBlob(JSON.stringify(payload), 'application/json').getBytes().length;
+  if (payloadBytes >= GAS_AUTO_REPLY.MAX_DISPATCH_PAYLOAD_BYTES) {
+    throw new Error(
+      'Dispatch payload is too large (' + payloadBytes + ' bytes). Limit is ' +
+      GAS_AUTO_REPLY.MAX_DISPATCH_PAYLOAD_BYTES + ' bytes.'
+    );
+  }
 
   githubApiFetch_('/repos/' + encodeURIComponent(secrets.owner) + '/' + encodeURIComponent(secrets.repo) + '/dispatches', {
     method: 'post',

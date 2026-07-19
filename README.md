@@ -34,6 +34,7 @@ actions-scripts/
   scripts/
     guid_generator.py                   # GUIDを生成するサンプル
     tongue_twister.py                   # 早口言葉をランダム出力するサンプル
+    concatinate_excel_A_B.py            # A/B列からC列を作るExcel処理ロジック
   data/tongue_twisters.json             # 早口言葉100個
 gas/
   appsscript.json                       # Apps Script manifest
@@ -121,6 +122,9 @@ GET /repos/{owner}/{repo}/actions/artifacts?name=gas-result-{request_id}&per_pag
 | `upstream_delay_minutes` | 初回チェック範囲のデフォルト分数 |
 | `downstream_delay_minutes` | dispatch後、結果取得を始めるまでの分数 |
 | `last_checked_iso` | 最終チェック時刻 |
+| `input_adapter` | 添付をActions入力JSONへ変換するGASアダプター |
+| `input_extensions` | 受け付ける添付拡張子（カンマ区切り） |
+| `output_adapter` | Actions結果を返信添付へ戻すGASアダプター |
 
 ### Actions
 
@@ -179,8 +183,31 @@ installAutoReplyTriggers(5, 1); // 上流5分ごと、下流1分ごと
 
 - `guid_example`: `GUIDを発行してください` を受けると `guid_generator` を実行
 - `tongue_twister_example`: `早口言葉をください` を受けると `tongue_twister` を実行
+- `concatinate_excel_A_B`: 添付ExcelのA/B列からC列を作る `concatinate_excel_A_B` を実行
 
 本番利用時は `domain` を実際の送信元ドメインに変更してください。
+
+## Excel添付処理: concatinate_excel_A_B
+
+このフローではExcel本体をGitHubへ送信しません。GASがGmail添付の `.xlsx` を一時的なGoogleスプレッドシートへ変換し、最初のワークシートの2行目以降からA/B列の表示値だけをJSON化してActionsへ渡します。Actionsは各行の `A + B` を返し、GASがC列へ反映して再び `.xlsx` として返信へ添付します。
+
+```text
+Gmail(.xlsx)
+  -> GAS: 一時Googleスプレッドシート化、A/B列抽出
+  -> Actions: concatinate_excel_A_B（C列値を返す）
+  -> GAS: C列反映、.xlsx出力、送信/下書き
+  -> GAS: 一時ファイル削除
+```
+
+制約:
+
+- 入力は `.xlsx` 1ファイルのみ、最初のワークシートを対象とします。
+- 1行目は見出しとして保持し、2行目以降を処理します。
+- Dispatch JSONを60KB未満に抑えるため、大きな表はエラー終了します。
+- PoCの入力ファイル上限は10MBです。
+- Excel→Googleスプレッドシート→Excelの変換により、マクロ、外部リンク、高度な書式などは保持できない場合があります。
+- 一時ファイルは処理成功、Actionsエラー、dispatch失敗、タイムアウト時に削除します。
+- `drive.file` OAuth scopeを追加しているため、更新後の初回実行ではDrive権限の再承認が必要です。
 
 ## テンプレート変数
 

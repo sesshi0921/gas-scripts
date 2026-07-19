@@ -40,6 +40,16 @@ function myInitialSetup() {
 | `enabled` | `TRUE` で有効 |
 | `upstream_delay_minutes` | 通常 `5` |
 | `downstream_delay_minutes` | 通常 `3` |
+| `input_adapter` | 通常は空。Excel A/B→Cでは `excel_ab_rows_v1` |
+| `input_extensions` | 許可する添付拡張子。Excel A/B→Cでは `.xlsx` |
+| `output_adapter` | 通常は空。Excel A/B→Cでは `excel_c_column_v1` |
+
+## Excel A/B→C の設定
+
+`concatinate_excel_A_B` 行は、件名に `[test] concatenate excel` を含むメールへ添付された `.xlsx` を処理します。
+最初のワークシートの2行目以降を対象に、A列とB列の表示値を連結してC列へ書き込み、`*_processed.xlsx` を返信へ添付します。
+
+最初は `auto_send=FALSE` のまま下書きと添付ファイルを確認し、問題がなければ `TRUE` に変更してください。
 
 ## 3. 件名についての注意
 

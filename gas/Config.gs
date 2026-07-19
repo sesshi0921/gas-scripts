@@ -5,6 +5,8 @@ const GAS_AUTO_REPLY = {
   LOCK_WAIT_MS: 30000,
   POLL_RETRY_MINUTES: 1,
   POLL_TIMEOUT_MINUTES: 30,
+  MAX_DISPATCH_PAYLOAD_BYTES: 60 * 1024,
+  MAX_EXCEL_ATTACHMENT_BYTES: 10 * 1024 * 1024,
   TERMINAL_WORKFLOW_STATUSES: [
     'sent',
     'draft_created',
@@ -34,7 +36,10 @@ const GAS_AUTO_REPLY = {
     'enabled',
     'upstream_delay_minutes',
     'downstream_delay_minutes',
-    'last_checked_iso'
+    'last_checked_iso',
+    'input_adapter',
+    'input_extensions',
+    'output_adapter'
   ],
   ACTION_HEADERS: [
     'request_id',
@@ -56,7 +61,11 @@ const GAS_AUTO_REPLY = {
     'draft_id',
     'error',
     'created_at',
-    'updated_at'
+    'updated_at',
+    'input_adapter',
+    'input_file_name',
+    'temporary_file_id',
+    'output_file_name'
   ],
   NOTIFICATION_HEADERS: [
     'created_at',
