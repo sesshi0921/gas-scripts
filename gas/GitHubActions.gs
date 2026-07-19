@@ -26,9 +26,8 @@ function githubApiFetch_(path, options) {
   return res;
 }
 
-function dispatchGitHubAction_(scriptConfig, gmailInfo) {
+function dispatchGitHubAction_(requestId, scriptConfig, gmailInfo) {
   const secrets = getGitHubSecrets_();
-  const requestId = Utilities.getUuid();
   const payload = {
     event_type: GAS_AUTO_REPLY.DISPATCH_EVENT_TYPE,
     client_payload: {
@@ -49,48 +48,54 @@ function dispatchGitHubAction_(scriptConfig, gmailInfo) {
     contentType: 'application/json',
     payload: JSON.stringify(payload)
   });
-
-  return requestId;
 }
 
 function fetchGitHubActionResult_(requestId) {
   const secrets = getGitHubSecrets_();
-  const workflow = encodeURIComponent(secrets.workflowFile);
-  const runsPath = '/repos/' + encodeURIComponent(secrets.owner) + '/' + encodeURIComponent(secrets.repo) +
-    '/actions/workflows/' + workflow + '/runs?event=repository_dispatch&per_page=50';
-  const runs = JSON.parse(githubApiFetch_(runsPath).getContentText()).workflow_runs || [];
+  const repoPath = '/repos/' + encodeURIComponent(secrets.owner) + '/' + encodeURIComponent(secrets.repo);
+  const artifactName = 'gas-result-' + requestId;
+  const artifactsPath = repoPath + '/actions/artifacts?name=' + encodeURIComponent(artifactName) + '&per_page=1';
+  const artifacts = JSON.parse(githubApiFetch_(artifactsPath).getContentText()).artifacts || [];
+  const artifact = artifacts.find((a) => a.name === artifactName);
 
-  for (const run of runs) {
-    const artifactsPath = '/repos/' + encodeURIComponent(secrets.owner) + '/' + encodeURIComponent(secrets.repo) +
-      '/actions/runs/' + run.id + '/artifacts?per_page=100';
-    const artifacts = JSON.parse(githubApiFetch_(artifactsPath).getContentText()).artifacts || [];
-    const artifact = artifacts.find((a) => a.name === 'gas-result-' + requestId);
-    if (!artifact) continue;
+  if (!artifact) {
+    return { found: false, completed: false, runId: '', runUrl: '', result: null, error: '' };
+  }
 
-    const zipRes = githubApiFetch_('/repos/' + encodeURIComponent(secrets.owner) + '/' + encodeURIComponent(secrets.repo) +
-      '/actions/artifacts/' + artifact.id + '/zip');
-    const files = Utilities.unzip(zipRes.getBlob().setName('artifact.zip'));
-    const resultFile = files.find((blob) => blob.getName() === 'result.json');
-    if (!resultFile) {
-      return {
-        found: true,
-        completed: run.status === 'completed',
-        runId: run.id,
-        runUrl: run.html_url,
-        result: null,
-        error: 'Artifact found, but result.json was missing.'
-      };
-    }
+  const runId = artifact.workflow_run && artifact.workflow_run.id ? artifact.workflow_run.id : '';
+  const runUrl = runId ? 'https://github.com/' + secrets.owner + '/' + secrets.repo + '/actions/runs/' + runId : '';
 
+  if (artifact.expired) {
     return {
       found: true,
       completed: true,
-      runId: run.id,
-      runUrl: run.html_url,
-      result: JSON.parse(resultFile.getDataAsString('UTF-8')),
-      error: ''
+      runId: runId,
+      runUrl: runUrl,
+      result: null,
+      error: 'GitHub Actions result artifact has expired.'
     };
   }
 
-  return { found: false, completed: false, runId: '', runUrl: '', result: null, error: '' };
+  const zipRes = githubApiFetch_(repoPath + '/actions/artifacts/' + artifact.id + '/zip');
+  const files = Utilities.unzip(zipRes.getBlob().setName('artifact.zip'));
+  const resultFile = files.find((blob) => blob.getName() === 'result.json');
+  if (!resultFile) {
+    return {
+      found: true,
+      completed: true,
+      runId: runId,
+      runUrl: runUrl,
+      result: null,
+      error: 'Artifact found, but result.json was missing.'
+    };
+  }
+
+  return {
+    found: true,
+    completed: true,
+    runId: runId,
+    runUrl: runUrl,
+    result: JSON.parse(resultFile.getDataAsString('UTF-8')),
+    error: ''
+  };
 }

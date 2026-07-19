@@ -5,6 +5,16 @@ function runAutoReplyCycle() {
 }
 
 function runUpstreamMonitor() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(GAS_AUTO_REPLY.LOCK_WAIT_MS)) return;
+  try {
+    runUpstreamMonitorLocked_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function runUpstreamMonitorLocked_() {
   initializeStateSheets();
   const actionRows = readActionRows_();
   const seenMessageIds = new Set(actionRows.map((row) => String(row.message_id)));
@@ -18,9 +28,11 @@ function runUpstreamMonitor() {
 
       messages.forEach((gmailInfo) => {
         const createdAt = nowIso_();
+        const requestId = Utilities.getUuid();
+        const nextPollAt = addMinutes_(new Date(), Number(config.downstream_delay_minutes || 3)).toISOString();
+        let rowNumber = null;
         try {
-          const requestId = dispatchGitHubAction_(config, gmailInfo);
-          appendSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, {
+          rowNumber = appendSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, {
             request_id: requestId,
             script_key: config.script_key,
             script_name: config.script_name,
@@ -29,13 +41,13 @@ function runUpstreamMonitor() {
             from: gmailInfo.from,
             subject: gmailInfo.subject,
             received_at: gmailInfo.receivedAt,
-            workflow_status: 'running',
+            workflow_status: 'dispatching',
             result_status: 'not_collected',
             result_json: '',
             run_id: '',
             run_url: '',
             dispatched_at: createdAt,
-            next_poll_at: addMinutes_(new Date(), Number(config.downstream_delay_minutes || 3)).toISOString(),
+            next_poll_at: nextPollAt,
             sent_at: '',
             draft_id: '',
             error: '',
@@ -43,29 +55,25 @@ function runUpstreamMonitor() {
             updated_at: createdAt
           });
           seenMessageIds.add(String(gmailInfo.messageId));
-        } catch (err) {
-          appendSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, {
-            request_id: Utilities.getUuid(),
-            script_key: config.script_key,
-            script_name: config.script_name,
-            message_id: gmailInfo.messageId,
-            thread_id: gmailInfo.threadId,
-            from: gmailInfo.from,
-            subject: gmailInfo.subject,
-            received_at: gmailInfo.receivedAt,
-            workflow_status: 'dispatch_failed',
-            result_status: 'error',
-            result_json: '',
-            run_id: '',
-            run_url: '',
-            dispatched_at: createdAt,
-            next_poll_at: '',
-            sent_at: '',
-            draft_id: '',
-            error: String(err && err.stack ? err.stack : err),
-            created_at: createdAt,
-            updated_at: createdAt
+          dispatchGitHubAction_(requestId, config, gmailInfo);
+          updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, rowNumber, {
+            workflow_status: 'running',
+            next_poll_at: nextPollAt,
+            error: '',
+            updated_at: nowIso_()
           });
+        } catch (err) {
+          if (rowNumber) {
+            updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, rowNumber, {
+              workflow_status: 'dispatch_failed',
+              result_status: 'error',
+              next_poll_at: '',
+              error: String(err && err.stack ? err.stack : err),
+              updated_at: nowIso_()
+            });
+          } else {
+            throw err;
+          }
         }
       });
 
@@ -77,8 +85,9 @@ function runUpstreamMonitor() {
 
 function findMatchingMessages_(config, fromExclusive, toInclusive, seenMessageIds) {
   const domain = String(config.domain || '').trim();
+  const inboundSubjectTemplate = String(config.inbound_subject_template || '').trim();
   const inboundTemplate = String(config.inbound_template || '').trim();
-  if (!domain || !inboundTemplate || !config.script_name) return [];
+  if (!domain || (!inboundSubjectTemplate && !inboundTemplate) || !config.script_name) return [];
 
   const afterDate = Utilities.formatDate(addMinutes_(fromExclusive, -24 * 60), Session.getScriptTimeZone(), 'yyyy/MM/dd');
   const query = 'from:' + domain + ' after:' + afterDate;
@@ -92,7 +101,8 @@ function findMatchingMessages_(config, fromExclusive, toInclusive, seenMessageId
       if (messageDate <= fromExclusive || messageDate > toInclusive) return;
       if (seenMessageIds.has(String(messageId))) return;
       if (!senderMatchesDomain_(message.getFrom(), domain)) return;
-      if (message.getPlainBody().indexOf(inboundTemplate) < 0) return;
+      if (inboundSubjectTemplate && message.getSubject().indexOf(inboundSubjectTemplate) < 0) return;
+      if (inboundTemplate && message.getPlainBody().indexOf(inboundTemplate) < 0) return;
 
       matches.push({
         messageId: messageId,
@@ -114,22 +124,45 @@ function senderMatchesDomain_(from, domain) {
 }
 
 function runDownstreamProcessor() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(GAS_AUTO_REPLY.LOCK_WAIT_MS)) return;
+  try {
+    runDownstreamProcessorLocked_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function runDownstreamProcessorLocked_() {
   initializeStateSheets();
   const now = new Date();
   const rows = readActionRows_();
 
   rows.forEach((row) => {
-    if (row.sent_at || row.workflow_status === 'sent' || row.workflow_status === 'draft_created') return;
-    if (!row.request_id || row.workflow_status === 'dispatch_failed') return;
-    const nextPoll = parseIsoOrDefault_(row.next_poll_at, now);
+    if (row.sent_at || isTerminalWorkflowStatus_(row.workflow_status)) return;
+    if (!row.request_id) return;
+    if (!row.next_poll_at) return;
+    const nextPoll = parseIsoOrDefault_(row.next_poll_at, null);
+    if (!nextPoll) return;
     if (nextPoll > now) return;
 
     try {
+      if (isPollingTimedOut_(row, now)) {
+        updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, row._rowNumber, {
+          workflow_status: 'timeout',
+          result_status: 'error',
+          next_poll_at: '',
+          error: 'GitHub Actions result artifact was not found within ' + GAS_AUTO_REPLY.POLL_TIMEOUT_MINUTES + ' minutes.',
+          updated_at: nowIso_()
+        });
+        return;
+      }
+
       const fetched = fetchGitHubActionResult_(row.request_id);
       if (!fetched.found) {
         updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, row._rowNumber, {
           workflow_status: 'running',
-          next_poll_at: addMinutes_(now, 1).toISOString(),
+          next_poll_at: addMinutes_(now, GAS_AUTO_REPLY.POLL_RETRY_MINUTES).toISOString(),
           updated_at: nowIso_()
         });
         return;
@@ -146,8 +179,10 @@ function runDownstreamProcessor() {
         updated_at: nowIso_()
       };
 
-      if (!fetched.completed || !fetched.result) {
-        basePatch.next_poll_at = addMinutes_(now, 1).toISOString();
+      if (!fetched.result) {
+        basePatch.workflow_status = fetched.error && fetched.error.indexOf('expired') >= 0 ? 'expired' : 'error';
+        basePatch.result_status = 'error';
+        basePatch.next_poll_at = '';
         updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, row._rowNumber, basePatch);
         return;
       }
@@ -172,6 +207,11 @@ function runDownstreamProcessor() {
       if (!scriptConfig) throw new Error('Script config not found: ' + row.script_key);
 
       const replyBody = buildReplyBody_(scriptConfig, row, fetched.result);
+      updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, row._rowNumber, Object.assign(basePatch, {
+        workflow_status: 'delivering',
+        next_poll_at: '',
+        updated_at: nowIso_()
+      }));
       const delivery = deliverReply_(row, scriptConfig, replyBody);
       updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, row._rowNumber, Object.assign(basePatch, {
         workflow_status: delivery.status,
@@ -185,7 +225,7 @@ function runDownstreamProcessor() {
         workflow_status: 'error',
         result_status: 'error',
         error: String(err && err.stack ? err.stack : err),
-        next_poll_at: addMinutes_(now, 5).toISOString(),
+        next_poll_at: '',
         updated_at: nowIso_()
       });
     }
@@ -194,12 +234,19 @@ function runDownstreamProcessor() {
 
 function deliverReply_(actionRow, scriptConfig, body) {
   const message = GmailApp.getMessageById(actionRow.message_id);
+  const subject = buildReplySubject_(scriptConfig, actionRow);
+  const to = extractEmailAddress_(actionRow.from);
+
   if (truthy_(scriptConfig.auto_send)) {
-    message.reply(body);
+    if (subject) {
+      GmailApp.sendEmail(to, subject, body);
+    } else {
+      message.reply(body);
+    }
     return { status: 'sent', sentAt: nowIso_(), draftId: '' };
   }
 
-  const draft = message.createDraftReply(body);
+  const draft = subject ? GmailApp.createDraft(to, subject, body) : message.createDraftReply(body);
   const draftId = draft && draft.getId ? draft.getId() : '';
   appendNotification_(
     actionRow.request_id,
@@ -212,4 +259,24 @@ function deliverReply_(actionRow, scriptConfig, body) {
     // Time-driven triggers may not have an active browser. Notification sheet remains the source of truth.
   }
   return { status: 'draft_created', sentAt: '', draftId: draftId };
+}
+
+function buildReplySubject_(scriptConfig, actionRow) {
+  const template = String(scriptConfig.outbound_subject_template || '').trim();
+  if (!template) return '';
+  return renderTemplate_(template, {
+    request_id: actionRow.request_id,
+    script_key: actionRow.script_key,
+    script_name: actionRow.script_name,
+    from: actionRow.from,
+    subject: actionRow.subject,
+    run_id: actionRow.run_id,
+    run_url: actionRow.run_url
+  });
+}
+
+function extractEmailAddress_(from) {
+  const match = String(from || '').match(/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+/);
+  if (!match) throw new Error('Could not extract sender email address from: ' + from);
+  return match[0];
 }

@@ -91,6 +91,16 @@ class Script(ActionScript):
 
 GAS はこの `result.json` を読んで `Actions` シートの `result_status=error` にします。
 
+### Actions結果取得の方式
+
+GASは `request_id` からArtifact名 `gas-result-{request_id}` を作り、次のAPIで直接検索します。
+
+```text
+GET /repos/{owner}/{repo}/actions/artifacts?name=gas-result-{request_id}&per_page=1
+```
+
+以前のように workflow runs 最大50件を総当たりせず、Artifact名検索で見つかったZIPだけを取得します。見つからない状態が `POLL_TIMEOUT_MINUTES`、デフォルト30分、を超えると `timeout` にして終端化します。
+
 ## GAS 側の状態管理シート
 
 `setupAutoReplyProject()` で以下のシートを作成します。
@@ -101,8 +111,10 @@ GAS はこの `result.json` を読んで `Actions` シートの `result_status=e
 | --- | --- |
 | `script_key` | GAS側設定の一意キー |
 | `domain` | 監視対象送信元ドメイン。例: `example.com` |
-| `inbound_template` | 受信本文に含まれる定型文 |
-| `outbound_template` | 返信本文テンプレート |
+| `inbound_subject_template` | 受信件名に含まれる定型文。空なら件名は判定しない |
+| `inbound_template` | 受信本文に含まれる定型文。空なら本文は判定しない |
+| `outbound_subject_template` | 送信/下書き件名テンプレート。空なら元メールへのスレッド返信 |
+| `outbound_template` | 送信/下書き本文テンプレート |
 | `script_name` | Actions側の `actions-scripts/scripts/{script_name}.py` |
 | `auto_send` | `TRUE` なら送信、`FALSE` なら下書き作成 |
 | `enabled` | 監視有効フラグ |
@@ -114,15 +126,28 @@ GAS はこの `result.json` を読んで `Actions` シートの `result_status=e
 
 メール単位の実行状態です。主なステータス:
 
+- `dispatching`: GASがメールを捕捉し、GitHub Actions起動前または起動中
 - `running`: Actions実行中またはArtifact待ち
 - `completed`: 結果回収済み、返信処理前
+- `delivering`: Gmail返信/下書き作成を開始済み。二重送信防止のため自動再処理しません
 - `sent`: メール送信済み
 - `draft_created`: 下書き作成済み
-- `dispatch_failed` / `error`: エラー
+- `dispatch_failed`: Actions起動失敗
+- `error`: Actions結果またはGAS処理エラー。終端扱いで再ポーリングしません
+- `timeout`: dispatch後、設定時間内に結果Artifactが見つからなかった。終端扱いです
+- `expired`: 結果Artifactが期限切れ。終端扱いです
+
+下流処理は `sent` / `draft_created` / `dispatch_failed` / `error` / `timeout` / `expired` / `delivering` を終端ステータスとして扱い、GitHub APIを叩き続けないようにしています。
 
 ### Notifications
 
 `auto_send=FALSE` のとき、下書き作成通知を記録します。スプレッドシートのメニュー `Auto Reply > 通知サイドバーを開く` からブラウザ通知を許可できます。
+
+## 初心者向けのGAS配置手順
+
+GASを初めて触る場合は、まず [`docs/gas-beginner-setup.md`](docs/gas-beginner-setup.md) を見てください。GoogleスプレッドシートからApps Scriptを開き、`gas/*.gs` と `appsscript.json` をどこに貼るか、定型メール設定JSONをどう扱うかを手順化しています。
+
+定型メール設定のJSONサンプルは [`config/script-configs.sample.json`](config/script-configs.sample.json) です。
 
 ## セットアップ
 
@@ -159,7 +184,7 @@ installAutoReplyTriggers(5, 1); // 上流5分ごと、下流1分ごと
 
 ## テンプレート変数
 
-`outbound_template` では以下を使えます。
+`outbound_subject_template` と `outbound_template` では以下を使えます。
 
 - `{{result_text}}`: script結果の `output.text` または `output.value`
 - `{{result.value}}`: script結果の任意フィールド

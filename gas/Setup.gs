@@ -11,7 +11,9 @@ function seedExampleScriptConfigs() {
     {
       script_key: 'guid_example',
       domain: 'example.com',
+      inbound_subject_template: '',
       inbound_template: 'GUIDを発行してください',
+      outbound_subject_template: 'GUID発行結果',
       outbound_template: 'ご依頼のGUIDを発行しました。\n\n{{result_text}}\n\nrequest_id: {{request_id}}\nActions: {{run_url}}',
       script_name: 'guid_generator',
       auto_send: 'FALSE',
@@ -23,7 +25,9 @@ function seedExampleScriptConfigs() {
     {
       script_key: 'tongue_twister_example',
       domain: 'example.com',
+      inbound_subject_template: '',
       inbound_template: '早口言葉をください',
+      outbound_subject_template: '早口言葉の結果',
       outbound_template: '早口言葉を1つ選びました。\n\n{{result_text}}\n\nrequest_id: {{request_id}}',
       script_name: 'tongue_twister',
       auto_send: 'FALSE',
