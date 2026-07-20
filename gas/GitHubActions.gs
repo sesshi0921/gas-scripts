@@ -18,15 +18,24 @@ function githubApiFetch_(path, options) {
     params.headers = Object.assign(params.headers, options.headers);
   }
 
-  const res = UrlFetchApp.fetch(url, params);
-  const status = res.getResponseCode();
-  if (status < 200 || status >= 300) {
-    const error = new Error('GitHub API error ' + status + ' for ' + path + ': ' + res.getContentText());
-    error.httpStatus = status;
-    error.retryable = status === 408 || status === 429 || status >= 500;
-    throw error;
+  const maxRetries = 3;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      const res = UrlFetchApp.fetch(url, params);
+      const status = res.getResponseCode();
+      if (status >= 200 && status < 300) return res;
+
+      const error = new Error('GitHub API error ' + status + ' for ' + path + ': ' + res.getContentText());
+      error.httpStatus = status;
+      error.retryable = status === 408 || status === 429 || status >= 500;
+      if (!error.retryable || attempt === maxRetries) throw error;
+    } catch (error) {
+      if (attempt === maxRetries || (error && error.retryable === false)) throw error;
+      if (error && error.retryable == null) error.retryable = true;
+    }
+    Utilities.sleep(Math.pow(2, attempt) * 1000);
   }
-  return res;
+  throw new Error('GitHub API retry loop ended unexpectedly for ' + path);
 }
 
 /**
