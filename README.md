@@ -207,6 +207,7 @@ Gmail(.xlsx)
 - PoCの入力ファイル上限は10MBです。
 - Excel→Googleスプレッドシート→Excelの変換により、マクロ、外部リンク、高度な書式などは保持できない場合があります。
 - 一時ファイルは処理成功、Actionsエラー、dispatch失敗、タイムアウト時に削除します。
+- GitHub APIの429、408、5xxは一時障害として扱い、一時ファイルを保持したまま再ポーリングします。
 - `drive.file` OAuth scopeを追加しているため、更新後の初回実行ではDrive権限の再承認が必要です。
 - Apps Scriptの既定Google CloudプロジェクトでもDrive APIが有効になるよう、マニフェストでDrive拡張サービスv3を有効化しています。
 

@@ -21,7 +21,10 @@ function githubApiFetch_(path, options) {
   const res = UrlFetchApp.fetch(url, params);
   const status = res.getResponseCode();
   if (status < 200 || status >= 300) {
-    throw new Error('GitHub API error ' + status + ' for ' + path + ': ' + res.getContentText());
+    const error = new Error('GitHub API error ' + status + ' for ' + path + ': ' + res.getContentText());
+    error.httpStatus = status;
+    error.retryable = status === 408 || status === 429 || status >= 500;
+    throw error;
   }
   return res;
 }

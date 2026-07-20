@@ -250,6 +250,16 @@ function runDownstreamProcessorLocked_() {
         updated_at: nowIso_()
       }));
     } catch (err) {
+      if (err && err.retryable) {
+        updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, row._rowNumber, {
+          workflow_status: 'running',
+          result_status: 'not_collected',
+          error: String(err && err.stack ? err.stack : err),
+          next_poll_at: addMinutes_(new Date(), GAS_AUTO_REPLY.POLL_RETRY_MINUTES).toISOString(),
+          updated_at: nowIso_()
+        });
+        return;
+      }
       deleteTemporaryDriveFile_(row.temporary_file_id);
       updateSheetObject_(GAS_AUTO_REPLY.SHEETS.ACTIONS, GAS_AUTO_REPLY.ACTION_HEADERS, row._rowNumber, {
         workflow_status: 'error',
